@@ -1,0 +1,128 @@
+name: CUDA tests (simulated H100)
+
+# Optional, non-required check. The hosted runners have no GPU, so this builds
+# the CUDA backend and runs the doctest op tests on a simulated NVIDIA H100
+# (https://github.com/pantheongpu/pantheonsim). The simulator is functional
+# only, with no timing model, so it complements runs on real GPUs and does not
+# replace them. Left out: test_multi_device_cuda (needs two GPUs), the tests
+# that only have cases when libtorch is installed, the tests that never launch a
+# kernel (save_load, rnn, lstm, gru, the norm layers), and test_distribution and
+# test_retain_graph, which stop with a simulator launch-resources error.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tinytensor/**"
+      - "include/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/gpu-sim.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TESTS: >-
+    test_binary test_reduce test_unary test_unary_inplace test_shape test_clamp
+    test_clone test_concat test_creation test_matmul test_conv test_to
+    test_to_vec test_inplace_operator test_index test_misc
+    test_optimizer_save_load test_to_autograd test_grad_hook test_grad_mode
+
+jobs:
+  tests:
+    name: Tests (CUDA 13.0 and simulated H100)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Set up the simulated GPU and CUDA toolkit
+        uses: pantheongpu/setup-pantheonsim@deff5781e8adfd83dec98dd5242dcbc96a564773 # v0.1.10
+        with:
+          gpu: nvidia/h100
+          cuda-toolkit: "13.0"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache ninja-build
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-gpu-sim-${{ github.sha }}
+          restore-keys: |
+            ccache-gpu-sim-
+
+      # CMakeLists.txt sets CUDA_ARCHITECTURES to "native" on the target, which
+      # needs a real GPU and overrides CMAKE_CUDA_ARCHITECTURES. The simulator
+      # runs PTX only, so this CI-only edit (not committed) changes it to
+      # 90-virtual.
+      - name: Use a PTX-only architecture
+        run: |
+          sed -i 's/CUDA_ARCHITECTURES native/CUDA_ARCHITECTURES 90-virtual/' CMakeLists.txt
+          if grep -q 'CUDA_ARCHITECTURES native' CMakeLists.txt; then exit 1; fi
+          grep -n 'CUDA_ARCHITECTURES' CMakeLists.txt
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.0/bin/nvcc \
+            -DCUDAToolkit_ROOT=/usr/local/cuda-13.0 \
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DTT_BUILD_CUDA=ON \
+            -DTT_BUILD_TESTS=ON \
+            -DTT_BUILD_EXAMPLES=OFF
+
+      - name: Build
+        run: |
+          ccache -z
+          cmake --build build -j3 --target $TESTS
+          ccache -s
+
+      # Each test is a doctest binary. --counters prints one line per kernel
+      # launch on stderr, which the job uses to check that kernels really ran
+      # on the simulated device.
+      - name: Test on the simulated H100
+        run: |
+          mkdir -p logs
+          fail=
+          for t in $TESTS; do
+            set +e
+            timeout -s KILL 1800 vgpu run --gpu nvidia/h100 --counters ./build/tests/$t > "logs/$t.out" 2> "logs/$t.err"
+            rc=$?
+            set -e
+            n=$(grep -c '^\[vgpu\]\[counters\] ' "logs/$t.err" || true)
+            echo "::group::$t (exit $rc, $n kernel launches)"
+            cat "logs/$t.out"
+            echo "::endgroup::"
+            bad=
+            [ $rc -eq 0 ] || bad="exit $rc"
+            grep -q 'virtual GPU platform initialized: 1 x nvidia/h100' "logs/$t.err" || bad="$bad, no simulated H100"
+            if grep -v '^\[vgpu\]\[counters\] ' "logs/$t.err" | cat - "logs/$t.out" \
+                | grep -qE 'VirtualGPU error|no CUDA-capable|CUDA error|ERROR: |Status: FAILURE'; then
+              bad="$bad, error or failure message"
+            fi
+            grep -q '^\[doctest\] Status: SUCCESS!' "logs/$t.out" || bad="$bad, no doctest success status"
+            grep -qE '^\[doctest\] test cases: +[0-9]+ \| +[1-9][0-9]* passed \| 0 failed \| 0 skipped' "logs/$t.out" || bad="$bad, no passed cases, or failed or skipped cases"
+            [ "$n" -gt 0 ] || bad="$bad, no kernel launches"
+            echo "RESULT $t: $(grep '^\[doctest\] test cases:' "logs/$t.out"), $n launches"
+            if [ -n "$bad" ]; then
+              echo "::error::$t: ${bad#, }"
+              grep -v '^\[vgpu\]\[counters\] ' "logs/$t.err" | tail -n 30
+              fail=1
+            fi
+          done
+          [ -z "$fail" ]
