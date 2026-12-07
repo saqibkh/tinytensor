@@ -7,6 +7,8 @@ name: CUDA tests (simulated H100)
 # replace them. test_multi_device_cuda is left out because it needs two GPUs.
 
 on:
+  push:
+    branches: [verify-gpu-sim]
   workflow_dispatch:
   pull_request:
     paths:
