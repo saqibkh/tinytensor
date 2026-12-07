@@ -4,7 +4,8 @@ name: CUDA tests (simulated H100)
 # the CUDA backend and runs the doctest op tests on a simulated NVIDIA H100
 # (https://github.com/pantheongpu/pantheonsim). The simulator is functional
 # only, with no timing model, so it complements runs on real GPUs and does not
-# replace them. test_multi_device_cuda is left out because it needs two GPUs.
+# replace them. test_multi_device_cuda is left out because it needs two GPUs, and the
+# tests that only have cases when libtorch is installed are left out.
 
 on:
   push:
@@ -30,12 +31,9 @@ env:
     test_binary test_reduce test_unary test_unary_inplace test_shape test_clamp
     test_clone test_concat test_creation test_distribution test_matmul test_conv
     test_to test_to_vec test_inplace_operator test_index test_misc test_save_load
-    test_loss test_optimizer test_optimizer_save_load
-    test_unary_autograd test_shape_autograd test_to_autograd test_reduce_autograd
-    test_misc_autograd test_matmul_autograd test_joining_autograd
-    test_index_autograd test_conv_autograd test_clamp_autograd test_binary_autograd
-    test_grad_hook test_grad_mode test_retain_graph
-    test_rnn test_lstm test_gru test_batchnorm test_layernorm test_instancenorm
+    test_optimizer_save_load test_to_autograd test_grad_hook test_grad_mode
+    test_retain_graph test_rnn test_lstm test_gru test_batchnorm test_layernorm
+    test_instancenorm
 
 jobs:
   tests:
@@ -120,7 +118,7 @@ jobs:
               bad="$bad, error or failure message"
             fi
             grep -q '^\[doctest\] Status: SUCCESS!' "logs/$t.out" || bad="$bad, no doctest success status"
-            grep -qE '^\[doctest\] test cases: +[0-9]+ \| +[0-9]+ passed \| 0 failed \| 0 skipped' "logs/$t.out" || bad="$bad, failed or skipped cases"
+            grep -qE '^\[doctest\] test cases: +[0-9]+ \| +[1-9][0-9]* passed \| 0 failed \| 0 skipped' "logs/$t.out" || bad="$bad, no passed cases, or failed or skipped cases"
             [ "$n" -gt 0 ] || bad="$bad, no kernel launches"
             echo "RESULT $t: $(grep '^\[doctest\] test cases:' "logs/$t.out"), $n launches"
             if [ -n "$bad" ]; then
