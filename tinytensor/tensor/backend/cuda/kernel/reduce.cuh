@@ -87,8 +87,10 @@ __global__ void reduce_all_kernel(const DataInfo<const T> v, DeviceSpan<R> res, 
     // Warp reduction
     // Since CUDA9, its no longer guaranteed that threads in warp are lockstep, need to sync
     // NOLINTBEGIN
+    // Only the first warp's result is used, keep the other threads' reads inside the arrays
+    const unsigned int lane2 = tid < WARP_SIZE ? tid + WARP_SIZE : tid;
     const VIT val_idx1{partial_reduction_val[tid], partial_reduction_idx[tid]};
-    const VIT val_idx2{partial_reduction_val[tid + WARP_SIZE], partial_reduction_idx[tid + WARP_SIZE]};
+    const VIT val_idx2{partial_reduction_val[lane2], partial_reduction_idx[lane2]};
     // NOLINTEND
     VT out_val = op.value()(val_idx1, val_idx2);
     int out_idx = op.index()(val_idx1, val_idx2);
